@@ -177,7 +177,17 @@ def gemini_models(fast):
     for m in [first] + [x.strip() for x in rest]:
         if m and m not in seen:
             seen.add(m); out.append(m)
+    now = time.time()                  # a model that was busy a moment ago goes to the back of the queue
+    out = [m for m in out if BUSY_UNTIL.get(m, 0) <= now] + [m for m in out if BUSY_UNTIL.get(m, 0) > now]
     return out[:2] if fast else out   # ranking is optional: don't spend long on it
+
+
+BUSY_UNTIL = {}                       # model -> time until which we try it last
+BUSY_PAUSE = 600                      # seconds
+
+
+def mark_busy(model):
+    BUSY_UNTIL[model] = time.time() + BUSY_PAUSE
 
 
 # Gemini "thinks" before it writes; by default that can take a minute or more on long inputs.
@@ -240,6 +250,7 @@ def llm_stream(system, prompt, max_tokens=4000, youtube_url=None, fast=False, us
                 except (ModelBusy, requests.exceptions.Timeout, requests.exceptions.ConnectionError) as e:
                     last, r = e, None
                     app.logger.info("gemini model %s unavailable: %s", model, e)
+                    mark_busy(model)
                     break
             if r is None:
                 continue
@@ -257,6 +268,7 @@ def llm_stream(system, prompt, max_tokens=4000, youtube_url=None, fast=False, us
                 if started:
                     raise RuntimeError(f"the connection to Gemini dropped mid-answer ({e})")
                 last = ModelBusy(f"{model} sent nothing for {first_wait(fast)} s")
+                mark_busy(model)
                 app.logger.info("gemini model %s silent for %ss, moving on", model, first_wait(fast))
                 continue
             app.logger.info("gemini %s finished in %.1fs", model, time.time() - t0)
@@ -782,10 +794,11 @@ def is_english(lang):
     return bool(re.match(r"^(en|english)\b", (lang or "").strip().lower()))
 
 
-def translate_chunks(blocks):
+def translate_chunks(blocks, limit=None):
+    limit = limit or TRANSLATE_CHUNK_CHARS
     chunks, cur, size = [], [], 0
     for b in blocks:
-        if cur and size + len(b) > TRANSLATE_CHUNK_CHARS:
+        if cur and size + len(b) > limit:
             chunks.append(cur); cur, size = [], 0
         cur.append(b); size += len(b) + 1
     if cur:
@@ -796,16 +809,35 @@ def translate_chunks(blocks):
 def translate_events(blocks, src_lang, key, target="English"):
     system, field, tname = TRANSLATE_TARGETS.get(target, TRANSLATE_TARGETS["English"])
     try:
+        prev = None
         if key and KEY_RE.match(key):
             saved = cache_get(key)
             if saved and saved.get(field) and len(saved[field]) == len(blocks):
-                yield ev("done", blocks=[fix_mojibake(x) for x in saved[field]], cached=True)
-                return
-        chunks = translate_chunks(blocks)
+                prev = [fix_mojibake(x) for x in saved[field]]
+                if all(a.strip() != b.strip() or not TS_LINE.match(b) for a, b in zip(prev, blocks)):
+                    yield ev("done", blocks=prev, cached=True)
+                    return
+        if prev:   # an earlier run left some lines untranslated: only redo those
+            todo = [b for a, b in zip(prev, blocks) if a.strip() == b.strip()]
+            fixed = {}
+            for raw in translate_events(todo, src_lang, "", target):
+                ev_ = json.loads(raw)
+                if ev_.get("type") == "done":
+                    fixed = {TS_LINE.match(x).group(1): x for x in ev_["blocks"] if TS_LINE.match(x)}
+                elif ev_.get("type") == "error":
+                    yield raw; return
+                else:
+                    yield ev("progress", pct=ev_.get("pct", 50), msg=ev_.get("msg", ""))
+            out = [fixed.get((TS_LINE.match(b) or [None, None])[1], a) if a.strip() == b.strip() else a for a, b in zip(prev, blocks)]
+            saved[field] = out
+            cache_put(key, saved)
+            yield ev("done", blocks=out)
+            return
+        # Devanagari needs far more output tokens than English, so Hindi goes in smaller parts
+        chunks = translate_chunks(blocks, TRANSLATE_CHUNK_CHARS // 2 if target == "Hindi" else None)
         out, done_lines = [], 0
         yield ev("progress", pct=2, msg=f"Translating {len(blocks)} lines from {src_lang} to {tname}…")
         for i, chunk in enumerate(chunks):
-            prompt = f"Source language: {src_lang}\n\n" + "\n".join(chunk)
             got = {}
 
             def absorb(text):
@@ -814,10 +846,27 @@ def translate_events(blocks, src_lang, key, target="English"):
                     if m and m.group(2).strip():
                         got.setdefault(m.group(1), m.group(2).strip())
 
-            absorb(llm(system, prompt, max_tokens=8000))
-            missing = [b for b in chunk if (TS_LINE.match(b) or [None, None])[1] not in got]
-            if missing and len(missing) < len(chunk):   # model skipped some lines: one retry for just those
-                absorb(llm(system, f"Source language: {src_lang}\n\n" + "\n".join(missing), max_tokens=4000))
+            def ask(lines):
+                # fast model first: translating is simple work, and the big model is often busy
+                return llm(system, f"Source language: {src_lang}\n\n" + "\n".join(lines), max_tokens=8192, fast=True)
+
+            try:
+                absorb(ask(chunk))
+            except (ModelBusy, RateLimited):
+                raise
+            except Exception as e:                      # one bad part shouldn't sink the rest
+                app.logger.info("translate part %d failed: %s", i, e)
+            for _ in range(2):                          # lines the model skipped or cut off: retry a few at a time
+                missing = [b for b in chunk if (TS_LINE.match(b) or [None, None])[1] not in got]
+                if not missing:
+                    break
+                for j in range(0, len(missing), 6):
+                    try:
+                        absorb(ask(missing[j:j + 6]))
+                    except (ModelBusy, RateLimited):
+                        raise
+                    except Exception as e:
+                        app.logger.info("translate retry failed: %s", e)
             # align by timestamp; anything still missing keeps its original line
             for b in chunk:
                 m = TS_LINE.match(b)
@@ -1378,7 +1427,7 @@ def save_env(updates):
     os.environ.update(updates)
 
 
-APP_VERSION = "6.3"
+APP_VERSION = "6.4"
 
 
 def settings_state():
