@@ -77,7 +77,7 @@ def browser_app_window(url):
     for exe in candidates:
         if exe and Path(exe).exists():
             profile = BASE / ".browser-profile"
-            return subprocess.Popen([exe, f"--app={url}", f"--user-data-dir={profile}",
+            return subprocess.Popen([exe, f"--app={url}", f"--user-data-dir={profile}", "--start-maximized",
                                      "--window-size=1400,900", "--no-first-run"])
     return None
 
@@ -165,9 +165,14 @@ def main():
     try:
         import webview
         theme = chosen_theme()
-        window = webview.create_window("ekagra", html=splash_html(theme), width=1400, height=900,
-                                       min_size=(900, 600), background_color=THEME_COLORS[theme]["bg"],
-                                       text_select=True, zoomable=True)
+        win_opts = dict(html=splash_html(theme), width=1400, height=900, min_size=(900, 600),
+                        background_color=THEME_COLORS[theme]["bg"], text_select=True, zoomable=True)
+        try:
+            # always open filling the screen (maximised, with the normal title bar)
+            window = webview.create_window("ekagra", maximized=True, **win_opts)
+        except TypeError:                      # very old pywebview without "maximized"
+            window = webview.create_window("ekagra", **win_opts)
+            window.events.shown += lambda: window.maximize()
         splash_painted = threading.Event()
 
         def on_loaded():
