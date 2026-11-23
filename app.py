@@ -902,6 +902,93 @@ def api_translate():
     return stream(translate_events(blocks, b.get("lang") or "the original language", b.get("key") or "", target))
 
 
+# ---------------------------------------------------------------- notes (summary) translation
+NOTES_TR_RULES = """Keep the Markdown exactly as it is: headings, bullet and numbered lists, bold, italics,
+tables and blank lines stay in the same places. Keep every timestamp such as 0:32 or 1:05:12 exactly
+as written and in the same place. Keep LaTeX maths ($...$ and $$...$$) and code unchanged.
+Output only the translated Markdown: no preface, no notes, no code fences around it."""
+NOTES_TR_SYSTEM = {
+    "Hindi": "You translate study notes written in Markdown into clear, natural Hindi in Devanagari, "
+             "the way a good Indian teacher would explain them. Keep technical terms that students normally "
+             "say in English (for example RISC, instruction set, pipelining, register, gradient descent) in "
+             "English, in Latin letters. Translate headings too (for example Key concepts -> मुख्य अवधारणाएँ, "
+             "TL;DR -> सार).\n" + NOTES_TR_RULES,
+    "English": "You translate study notes written in Markdown into clear, natural English. Keep technical "
+               "terms accurate.\n" + NOTES_TR_RULES,
+}
+
+
+
+
+def notes_src_id(md):
+    return hashlib.sha1((md or "").encode("utf-8")).hexdigest()[:16]
+
+
+def translate_notes_events(md, target, key):
+    tname = "Hindi" if target == "Hindi" else "English"
+    src = notes_src_id(md)
+    try:
+        saved = cache_get(key) if key and KEY_RE.match(key) else None
+        hit = ((saved or {}).get("summary_tr") or {}).get(tname)
+        if hit and hit.get("src") == src and hit.get("md"):
+            yield ev("done", md=fix_mojibake(hit["md"]), cached=True)
+            return
+        # keep each part's original separator so the Markdown layout survives the split
+        pieces = re.split(r"(\n(?=#{1,4} )|\n\s*\n)", md)
+        blocks, seps = pieces[0::2], pieces[1::2] + [""]
+        limit = 3500 if tname == "Hindi" else 6000
+        groups, cur, size = [], [], 0
+        for i, b in enumerate(blocks):
+            if cur and size + len(b) > limit:
+                groups.append(cur); cur, size = [], 0
+            cur.append(i); size += len(b)
+        if cur:
+            groups.append(cur)
+        done = [None] * len(groups)
+        yield ev("progress", pct=3, msg=f"Translating the notes to {tname}…")
+        for g, idx in enumerate(groups):
+            text = "".join(blocks[i] + seps[i] for i in idx)
+            out = ""
+            for attempt in (1, 2):
+                try:
+                    out = llm(NOTES_TR_SYSTEM[tname], text.strip(), max_tokens=8192, fast=True).strip()
+                except (ModelBusy, RateLimited):
+                    raise
+                except Exception as e:
+                    app.logger.info("notes translation part %d failed: %s", g, e)
+                    out = ""
+                out = re.sub(r"^```(?:markdown|md)?\s*|\s*```$", "", out).strip()
+                if out and len(out) > 0.35 * len(text.strip()):   # looks complete
+                    break
+            done[g] = (out or text.strip()) + "\n\n"
+            partial = "".join(done[k] if done[k] is not None else "".join(blocks[i] + seps[i] for i in groups[k]) + "\n\n"
+                              for k in range(len(groups))).strip()
+            yield ev("progress", pct=int(100 * (g + 1) / len(groups)), msg=f"Translated part {g + 1} of {len(groups)}…",
+                     partial=partial)
+        result = "".join(done).strip()
+        if saved is not None:
+            saved.setdefault("summary_tr", {})[tname] = {"src": src, "md": result}
+            cache_put(key, saved)
+        yield ev("done", md=result)
+    except RateLimited as e:
+        yield ev("error", msg=str(e))
+    except ModelBusy as e:
+        yield ev("error", msg=busy_msg(e))
+    except Exception as e:
+        app.logger.exception("notes translation failed")
+        yield ev("error", msg=f"Translation failed: {e}")
+
+
+@app.post("/api/translate_notes")
+def api_translate_notes():
+    b = request.get_json(force=True)
+    md = b.get("md") or ""
+    if not md.strip():
+        return jsonify(error="Nothing to translate."), 400
+    target = "Hindi" if (b.get("target") or "").lower() in ("hi", "hindi") else "English"
+    return stream(translate_notes_events(md, target, b.get("key") or ""))
+
+
 # ---------------------------------------------------------------- learning roadmap
 ROADMAP_SYSTEM = """You design learning roadmaps in the style of roadmap.sh: a main path of milestones
 in the order a learner should tackle them, each with a few sub-topics branching off it.
@@ -1204,6 +1291,9 @@ def api_history_open(key):
         cache_put(key, d)
     d.setdefault("query", d.get("video", {}).get("title", ""))
     d.setdefault("alternatives", [])
+    src = notes_src_id(d.get("summary_md", ""))
+    d["summary_tr"] = {k: fix_mojibake(v["md"]) for k, v in (d.get("summary_tr") or {}).items()
+                       if isinstance(v, dict) and v.get("src") == src and v.get("md")}
     return jsonify(d)
 
 
@@ -1427,7 +1517,7 @@ def save_env(updates):
     os.environ.update(updates)
 
 
-APP_VERSION = "6.4"
+APP_VERSION = "6.5"
 
 
 def settings_state():

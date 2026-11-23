@@ -58,6 +58,7 @@
   }
   .notes #sum,.notes #tr{overflow-x:hidden;overflow-wrap:break-word}
   .notes .pane{scrollbar-width:thin;scrollbar-color:color-mix(in srgb,var(--muted) 45%,transparent) transparent}
+  .sumbar{margin:8px 0 2px}
   .notes .pane pre{max-width:100%;overflow-x:auto;white-space:pre}
   .notes .pane table{display:block;max-width:100%;overflow-x:auto}
   .notes .pane img,.notes .pane svg{max-width:100%;height:auto}
@@ -580,7 +581,8 @@ const HI = {
   "Balanced: a little more reasoning": "संतुलित: थोड़ा अधिक विचार",
   "Thorough: deepest reasoning, can take a minute or more": "गहन: सबसे गहरा विचार, एक मिनट या अधिक लग सकता है",
   "Close": "बंद करें", "Save": "सहेजें",
-  "Original": "मूल", "Translate to Hindi": "हिंदी में अनुवाद करें", "Translate to English": "अंग्रेज़ी में अनुवाद करें", "Translating…": "अनुवाद हो रहा है…",
+  "Original": "मूल", "Translate notes to Hindi": "सारांश का हिंदी में अनुवाद करें", "Translate notes to English": "सारांश का अंग्रेज़ी में अनुवाद करें",
+  "Notes written in:": "नोट्स की भाषा:", "Translate to Hindi": "हिंदी में अनुवाद करें", "Translate to English": "अंग्रेज़ी में अनुवाद करें", "Translating…": "अनुवाद हो रहा है…",
   "Source:": "स्रोत:", "unknown": "अज्ञात", "starting…": "शुरू हो रहा है…", "translating {p}%": "अनुवाद {p}%", "translated": "अनुवाद पूरा",
   "Hindi (saved)": "हिंदी (सहेजा हुआ)", "English (saved)": "अंग्रेज़ी (सहेजा हुआ)", "Translation failed: ": "अनुवाद नहीं हो सका: ",
   "Ignore YouTube's captions and transcribe the video again": "YouTube के कैप्शन छोड़कर वीडियो को फिर से ट्रांसक्राइब करें",
@@ -772,7 +774,8 @@ try { if (localStorage.getItem("st-wide") === "1") setWide(true); } catch {}
 let notesMd = "", renderTimer = null, run = null;
 
 function showVideo(v, alts){
-  current = {video: v, alts: alts || [], summary_md: "", transcript: [], transcript_lang: "", roadmap: null, rmProgress: {}};
+  current = {video: v, alts: alts || [], summary_md: "", transcript: [], transcript_lang: "", roadmap: null, rmProgress: {},
+             notes_lang: $("#lang").value, sumView: "orig", sum_tr: {}};
   $("#rm").innerHTML = "";
   notesMd = "";
   $("#empty").classList.add("hidden");
@@ -891,11 +894,54 @@ function renderLine(line){
   const html = unstashMath(esc(stashMath(body, math, false)), math);
   return `<p class="tline">${ts ? `<a class="ts" data-t="${toSec(ts)}">${ts}</a>` : `<span></span>`}<span class="tx">${html}</span></p>`;
 }
-function paintNotes(final){
+// The summary can be shown in the interface language: English app -> English, Hindi app -> Hindi.
+const sumKey = tg => tg === "hi" ? "Hindi" : "English";
+function notesBar(status){
+  const c = current; if (!c || !c.summary_md) return "";
+  const tg = trTarget(), lang = c.notes_lang || "English";
+  if (tg === "hi" ? isHindi(lang) : isEnglish(lang)) return "";          // already in the app's language
+  const have = c.sum_tr[sumKey(tg)], tgName = tg === "hi" ? "हिंदी" : "English";
+  const tools = have && !c.sumTranslating
+    ? `<span class="seg"><button type="button" data-sv="orig" class="${c.sumView === "orig" ? "on" : ""}">${t("Original")}</button><button type="button" data-sv="${tg}" class="${c.sumView === tg ? "on" : ""}">${tgName}</button></span>`
+    : `<button type="button" id="sumTrBtn" class="primary" ${c.sumTranslating ? "disabled" : ""}>${c.sumTranslating ? t("Translating…") : t(tg === "hi" ? "Translate notes to Hindi" : "Translate notes to English")}</button>`;
+  return `<div class="trbar sumbar"><span>${t("Notes written in:")} ${esc(t(lang))}${status ? ` · <b>${esc(status)}</b>` : ""}</span><span class="trtools">${tools}</span></div>`;
+}
+function shownNotes(){
+  const c = current; if (!c) return notesMd;
+  const tg = trTarget();
+  if (c.sumView !== "orig" && (c.sumView !== tg || !c.sum_tr[sumKey(tg)])) c.sumView = "orig";   // app language changed
+  return c.sumView === "orig" ? notesMd : c.sum_tr[sumKey(c.sumView)];
+}
+function paintNotes(final, status){
   renderTimer = null;
   const pane = $("#sum"), atBottom = pane.scrollHeight - pane.scrollTop - pane.clientHeight < 60;
-  pane.innerHTML = renderRich(notesMd) + (final ? "" : `<span class="caret"></span>`);
+  pane.innerHTML = (final ? notesBar(status) : "") + renderRich(final ? shownNotes() : notesMd) + (final ? "" : `<span class="caret"></span>`);
   if (!final && atBottom) pane.scrollTop = pane.scrollHeight;   // follow along unless the user scrolled up
+  if (final) {
+    if ($("#sumTrBtn")) $("#sumTrBtn").onclick = translateNotes;
+    pane.querySelectorAll("[data-sv]").forEach(b => b.onclick = () => { current.sumView = b.dataset.sv; paintNotes(true); });
+  }
+}
+async function translateNotes(){
+  const c = current; if (!c || c.sumTranslating || !c.summary_md) return;
+  const tg = trTarget(), k = sumKey(tg);
+  c.sumTranslating = true; paintNotes(true, t("starting…"));
+  try {
+    await readEvents("/api/translate_notes", {md: c.summary_md, target: tg, key: c.key || ""}, e => {
+      if (current !== c) return;
+      if (e.type === "progress") {
+        if (e.partial) { c.sum_tr[k] = e.partial; c.sumView = tg; }
+        paintNotes(true, t("translating {p}%", {p: e.pct}));
+      } else if (e.type === "done") {
+        c.sum_tr[k] = e.md; c.sumView = tg; c.sumTranslating = false;
+        paintNotes(true, e.cached ? t(tg === "hi" ? "Hindi (saved)" : "English (saved)") : t("translated"));
+      } else if (e.type === "error") {
+        c.sumTranslating = false; delete c.sum_tr[k]; c.sumView = "orig";
+        paintNotes(true); setStatus(e.msg, true);
+      }
+    });
+  } catch (err) { c.sumTranslating = false; delete c.sum_tr[k]; c.sumView = "orig"; paintNotes(true); setStatus(t("Translation failed: ") + err.message, true); }
+  finally { if (c.sumTranslating) { c.sumTranslating = false; paintNotes(true); } }
 }
 function addNotes(delta){
   if (!notesMd) $("#sum").scrollTop = 0;
@@ -1251,6 +1297,8 @@ async function openSaved(key){
     notesLangForUI();
     showVideo(d.video, d.alternatives || []);
     current.key = d.key || key;
+    current.notes_lang = d.lang || "English"; current.sum_tr = d.summary_tr || {};
+    current.sumView = current.sum_tr[sumKey(trTarget())] ? trTarget() : "orig";
     current.roadmap = d.roadmap || null; current.rmProgress = d.roadmap_progress || {};
     showTranscript(d.transcript || [], d.transcript_lang || "", d.transcript_en, d.transcript_hi);
     notesMd = d.summary_md; current.summary_md = notesMd; paintNotes(true);
@@ -1531,6 +1579,7 @@ function applyUI(){
   if (!$("#empty").classList.contains("hidden")) renderHomeRecent(); else updateBookChip();
   if (!$("#recentPanel").classList.contains("hidden")) renderRecentList();
   if (typeof current !== "undefined" && current && current.transcript) { showTranscript(current.transcript, current.transcript_lang); }
+  if (typeof current !== "undefined" && current && current.summary_md && !run) paintNotes(true);
 }
 function notesLangForUI(){   // Hindi app writes Hindi notes, English app writes English notes (Hinglish is left alone)
   const sel = $("#lang");
@@ -1696,9 +1745,10 @@ function copyDone(btn, label, how){
 $("#copy").onclick = async () => {
   if (!current || !current.summary_md) return;
   const v = current.video, url = `https://youtu.be/${v.id}`;
-  const html = richHTML(current.summary_md, {title: v.title, videoId: v.id,
+  const md = shownNotes() || current.summary_md;
+  const html = richHTML(md, {title: v.title, videoId: v.id,
     sub: `<p style="color:#5B5853;margin:0 0 8pt">${esc(v.channel || "")}${v.duration ? " · " + esc(v.duration) : ""} · <a href="${url}">${url}</a></p>`});
-  try { copyDone($("#copy"), t("Copy notes"), await copyRich(html, `# ${v.title}\n${url}\n\n${current.summary_md}`)); }
+  try { copyDone($("#copy"), t("Copy notes"), await copyRich(html, `# ${v.title}\n${url}\n\n${md}`)); }
   catch { setStatus("Couldn't copy. Select the text manually.", true); }
 };
 
