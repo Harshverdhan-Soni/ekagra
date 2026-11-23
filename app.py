@@ -1517,7 +1517,7 @@ def save_env(updates):
     os.environ.update(updates)
 
 
-APP_VERSION = "6.5"
+APP_VERSION = "6.6"
 
 
 def settings_state():
@@ -1544,6 +1544,17 @@ def no_cache(resp):
 @app.get("/api/settings")
 def get_settings():
     return jsonify(settings_state())
+
+
+@app.post("/api/open_setup_page")
+def open_setup_page():
+    """Open the key-setup guide (ekagra.html in the app folder) in the default browser."""
+    import webbrowser
+    page = BASE_DIR / "ekagra.html"
+    if not page.exists():
+        return jsonify(ok=False, error="ekagra.html is missing from the app folder."), 404
+    webbrowser.open(page.as_uri())
+    return jsonify(ok=True)
 
 
 @app.post("/api/settings")

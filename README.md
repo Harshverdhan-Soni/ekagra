@@ -22,6 +22,8 @@ The first time, it asks for your keys. You can change them later with the ⚙ bu
 > Keep the folder where it is after installing. The shortcut points to it.
 
 ## Keys (all free, no credit card)
+
+**Easiest way:** open `ekagra.html` in this folder (or press *Open the step-by-step setup page* in Settings ⚙). It walks you through each key with direct links and Copy buttons.
 | What | Service | Get it |
 |---|---|---|
 | Search | YouTube Data API v3 | Google Cloud Console |
