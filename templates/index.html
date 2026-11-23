@@ -133,6 +133,30 @@
   @font-face{font-family:"ekagraHI";src:url("/static/fonts/ekagra-wordmark-hi.woff") format("woff");font-weight:800;font-display:swap}
   .brand .wm.hi{font-family:"ekagraHI","Nirmala UI",sans-serif;font-size:29px;letter-spacing:0;line-height:1.15}
   #uiLangBtn{font-weight:700;min-width:64px}
+
+  /* ---- steady layout in both languages: Hindi letters are taller than English ones, so every
+     line of text gets an exact height instead of the font's own; switching language moves nothing ---- */
+  button,select,input,.hbtn{line-height:20px}
+  .brand .bt{height:42px;justify-content:center}
+  .brand .wm,.brand .wm.hi{display:block;height:30px;line-height:30px;overflow:visible}
+  .brand .wm.hi{font-size:28px}
+  .brand .tg{display:block;height:14px;line-height:14px;white-space:nowrap}
+  .hero-title{line-height:30px;min-height:30px}
+  .hero .modeseg button{height:34px;line-height:18px;display:inline-flex;align-items:center;gap:6px}
+  .sbar #go,.sbar #lang{height:44px;line-height:20px}
+  .sbar #q{line-height:24px;height:48px}
+  .hero .hint{line-height:18px;height:18px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .welcome .tagline{line-height:24px}
+  .welcome .wtext{line-height:20px}
+  .wfeats > span{line-height:18px}
+  .shelf-head h2{line-height:28px}
+  .shelf-head small,.shelf-head span{line-height:20px}
+  .book .bt{line-height:21px}
+  .book .bm{line-height:18px}
+  .book.new b{line-height:20px}.book.new small{line-height:16px}
+  #siteFoot{line-height:18px}
+  .lib-tabs button,.tab{line-height:20px}
+  #uiLangBtn{height:32px;display:inline-flex;align-items:center;justify-content:center}
   /* footer stays at the bottom of the window even when the page is short */
   body{display:flex;flex-direction:column;min-height:100vh}
   body > header, body > main, body > #empty{width:100%;margin-left:auto;margin-right:auto;margin-top:0;margin-bottom:0}
