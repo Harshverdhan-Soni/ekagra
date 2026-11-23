@@ -568,6 +568,12 @@ const HI = {
   "Balanced: a little more reasoning": "संतुलित: थोड़ा अधिक विचार",
   "Thorough: deepest reasoning, can take a minute or more": "गहन: सबसे गहरा विचार, एक मिनट या अधिक लग सकता है",
   "Close": "बंद करें", "Save": "सहेजें",
+  "Original": "मूल", "Translate to Hindi": "हिंदी में अनुवाद करें", "Translate to English": "अंग्रेज़ी में अनुवाद करें", "Translating…": "अनुवाद हो रहा है…",
+  "Source:": "स्रोत:", "unknown": "अज्ञात", "starting…": "शुरू हो रहा है…", "translating {p}%": "अनुवाद {p}%", "translated": "अनुवाद पूरा",
+  "Hindi (saved)": "हिंदी (सहेजा हुआ)", "English (saved)": "अंग्रेज़ी (सहेजा हुआ)", "Translation failed: ": "अनुवाद नहीं हो सका: ",
+  "Ignore YouTube's captions and transcribe the video again": "YouTube के कैप्शन छोड़कर वीडियो को फिर से ट्रांसक्राइब करें",
+  "Looks wrong? Re-transcribe": "गलत लग रहा है? फिर से ट्रांसक्राइब करें",
+  "This video has no transcript. The notes were made from the video itself.": "इस वीडियो का कोई ट्रांसक्रिप्ट नहीं है। नोट्स सीधे वीडियो से बनाए गए हैं।",
   "© {y} Centre for Development of Advanced Computing (C-DAC). All rights reserved.": "© {y} प्रगत संगणन विकास केन्द्र (सी-डैक)। सर्वाधिकार सुरक्षित।",
   "Developed by C-DAC Centre in North East": "सी-डैक पूर्वोत्तर केन्द्र द्वारा विकसित",
 };
@@ -772,30 +778,39 @@ function showVideo(v, alts){
   if (alts) renderAlts(alts);
 }
 const isEnglish = lang => /^(en|english)\b/i.test((lang || "").trim());
-function showTranscript(blocks, lang, english){
+const isHindi = lang => /^(hi|hindi)\b/i.test((lang || "").trim());
+// The transcript is offered in the interface language: English app -> translate to English,
+// Hindi app -> translate to Hindi. Nothing is offered when it is already in that language.
+const trTarget = () => UI === "hi" ? "hi" : "en";
+const trField = tv => tv === "hi" ? "transcript_hi" : "transcript_en";
+function showTranscript(blocks, lang, english, hindi){
   current.transcript = blocks; current.transcript_lang = lang;
   current.transcript_en = english || current.transcript_en || null;
-  current.trView = current.trView || (current.transcript_en ? "en" : "orig");   // translated before? open in English
-  $("#trlang").textContent = " · transcript: " + lang;
+  current.transcript_hi = hindi || current.transcript_hi || null;
+  current.trView = current.trView || (current[trField(trTarget())] ? trTarget() : "orig");   // translated before? open it translated
+  $("#trlang").textContent = (UI === "hi" ? " · ट्रांसक्रिप्ट: " : " · transcript: ") + lang;
   if (blocks.length) { $("#trn").textContent = blocks.length; $("#trn").classList.remove("hidden"); }
   renderTranscript();
 }
 function renderTranscript(status){
-  const c = current, lines = (c.trView === "en" && c.transcript_en) ? c.transcript_en : c.transcript;
-  const foreign = c.transcript.length && !isEnglish(c.transcript_lang);
+  const c = current, tg = trTarget(), tgName = tg === "hi" ? "हिंदी" : "English";
+  if (c.trView !== "orig" && !c[trField(c.trView)]) c.trView = "orig";
+  if (c.trView !== "orig" && c.trView !== tg) c.trView = c[trField(tg)] ? tg : "orig";   // interface language changed
+  const lines = c.trView === "orig" ? c.transcript : c[trField(c.trView)];
+  const foreign = c.transcript.length && !(tg === "hi" ? isHindi(c.transcript_lang) : isEnglish(c.transcript_lang));
   let tools = "";
-  if (foreign && c.transcript_en) {
-    tools = `<span class="seg"><button type="button" data-tv="orig" class="${c.trView !== "en" ? "on" : ""}">Original</button><button type="button" data-tv="en" class="${c.trView === "en" ? "on" : ""}">English</button></span>`;
+  if (foreign && c[trField(tg)]) {
+    tools = `<span class="seg"><button type="button" data-tv="orig" class="${c.trView === "orig" ? "on" : ""}">${t("Original")}</button><button type="button" data-tv="${tg}" class="${c.trView === tg ? "on" : ""}">${tgName}</button></span>`;
   } else if (foreign) {
-    tools = `<button type="button" id="trBtn" class="primary" ${c.translating ? "disabled" : ""}>${c.translating ? "Translating…" : "Translate to English"}</button>`;
+    tools = `<button type="button" id="trBtn" class="primary" ${c.translating ? "disabled" : ""}>${c.translating ? t("Translating…") : t(tg === "hi" ? "Translate to Hindi" : "Translate to English")}</button>`;
   }
-  const bar = `<div class="trbar"><span>Source: ${esc(c.transcript_lang || "unknown")}${status ? ` · <b>${esc(status)}</b>` : ""}</span>
+  const bar = `<div class="trbar"><span>${t("Source:")} ${esc(c.transcript_lang || t("unknown"))}${status ? ` · <b>${esc(status)}</b>` : ""}</span>
     <span class="trtools">${tools}
-    <button type="button" id="redoTr" title="Ignore YouTube's captions and transcribe the video again">Looks wrong? Re-transcribe</button></span></div>`;
+    <button type="button" id="redoTr" title="${t("Ignore YouTube's captions and transcribe the video again")}">${t("Looks wrong? Re-transcribe")}</button></span></div>`;
   const keepScroll = $("#tr").scrollTop;
   $("#tr").innerHTML = bar + (lines.length
     ? lines.map(renderLine).join("")
-    : `<p class="empty">This video has no transcript. The notes were made from the video itself.</p>`);
+    : `<p class="empty">${t("This video has no transcript. The notes were made from the video itself.")}</p>`);
   $("#tr").scrollTop = keepScroll;
   $("#redoTr").onclick = redoTranscript;
   if ($("#trBtn")) $("#trBtn").onclick = translateTranscript;
@@ -815,22 +830,23 @@ async function readEvents(url, body, onEvent, signal){
 }
 async function translateTranscript(){
   const c = current; if (!c || c.translating) return;
-  c.translating = true; renderTranscript("starting…");
+  const tg = trTarget(), field = trField(tg);
+  c.translating = true; renderTranscript(t("starting…"));
   try {
-    await readEvents("/api/translate", {blocks: c.transcript, lang: c.transcript_lang, key: c.key || ""}, e => {
+    await readEvents("/api/translate", {blocks: c.transcript, lang: c.transcript_lang, key: c.key || "", target: tg}, e => {
       if (current !== c) return;                       // user moved to another video
       if (e.type === "progress") {
-        if (e.partial) { c.transcript_en = e.partial.concat(c.transcript.slice(e.partial.length)); c.trView = "en"; }
-        renderTranscript(`translating ${e.pct}%`);
+        if (e.partial) { c[field] = e.partial.concat(c.transcript.slice(e.partial.length)); c.trView = tg; }
+        renderTranscript(t("translating {p}%", {p: e.pct}));
       } else if (e.type === "done") {
-        c.transcript_en = e.blocks; c.trView = "en"; c.translating = false;
-        renderTranscript(e.cached ? "English (saved)" : "translated");
+        c[field] = e.blocks; c.trView = tg; c.translating = false;
+        renderTranscript(e.cached ? t(tg === "hi" ? "Hindi (saved)" : "English (saved)") : t("translated"));
       } else if (e.type === "error") {
-        c.translating = false; if (!e.partial) c.transcript_en = null;
+        c.translating = false; if (!e.partial) c[field] = null;
         renderTranscript(); setStatus(e.msg, true);
       }
     });
-  } catch (err) { c.translating = false; renderTranscript(); setStatus("Translation failed: " + err.message, true); }
+  } catch (err) { c.translating = false; renderTranscript(); setStatus(t("Translation failed: ") + err.message, true); }
   finally { if (c.translating) { c.translating = false; renderTranscript(); } }
 }
 // Markdown + LaTeX: maths is lifted out before Markdown runs (so _ and \\ survive),
@@ -949,8 +965,8 @@ async function streamRun(url, body){
           finished = true;
           current.key = e.result.key || current.key;
           if (e.result.roadmap) { current.roadmap = e.result.roadmap; current.rmProgress = e.result.roadmap_progress || {}; }
-          if (!notesMd) { notesMd = e.result.summary_md; showTranscript(e.result.transcript, e.result.transcript_lang, e.result.transcript_en); }
-          else if (e.result.transcript_en) { current.transcript_en = e.result.transcript_en; renderTranscript(); }
+          if (!notesMd) { notesMd = e.result.summary_md; showTranscript(e.result.transcript, e.result.transcript_lang, e.result.transcript_en, e.result.transcript_hi); }
+          else if (e.result.transcript_en || e.result.transcript_hi) { current.transcript_en = e.result.transcript_en || current.transcript_en; current.transcript_hi = e.result.transcript_hi || current.transcript_hi; renderTranscript(); }
           current.summary_md = notesMd; clearTimeout(renderTimer); paintNotes(true);
           progEnd("ok"); loadHistory();
           if (!$("#rm").classList.contains("hidden")) renderRoadmapPane();
@@ -1220,10 +1236,11 @@ async function openSaved(key){
     $("#prog").classList.add("hidden");
     lastQuery = d.query || ""; $("#q").value = lastQuery;
     if (d.lang) $("#lang").value = d.lang;
+    notesLangForUI();
     showVideo(d.video, d.alternatives || []);
     current.key = d.key || key;
     current.roadmap = d.roadmap || null; current.rmProgress = d.roadmap_progress || {};
-    showTranscript(d.transcript || [], d.transcript_lang || "", d.transcript_en);
+    showTranscript(d.transcript || [], d.transcript_lang || "", d.transcript_en, d.transcript_hi);
     notesMd = d.summary_md; current.summary_md = notesMd; paintNotes(true);
     setStatus("Opened from your saved notes. No new search needed.");
   } catch (err) { setStatus(err.message || "Couldn't open these notes.", true); loadHistory(); }
@@ -1501,9 +1518,15 @@ function applyUI(){
   lib.built = false;
   if (!$("#empty").classList.contains("hidden")) renderHomeRecent(); else updateBookChip();
   if (!$("#recentPanel").classList.contains("hidden")) renderRecentList();
+  if (typeof current !== "undefined" && current && current.transcript) { showTranscript(current.transcript, current.transcript_lang); }
+}
+function notesLangForUI(){   // Hindi app writes Hindi notes, English app writes English notes (Hinglish is left alone)
+  const sel = $("#lang");
+  if (UI === "hi" && sel.value === "English") sel.value = "Hindi";
+  else if (UI === "en" && sel.value === "Hindi") sel.value = "English";
 }
 $("#uiLangBtn").onclick = async () => {
-  UI = UI === "hi" ? "en" : "hi"; applyUI();
+  UI = UI === "hi" ? "en" : "hi"; notesLangForUI(); applyUI();
   try { await fetch("/api/uilang", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({ui: UI})}); } catch {}
 };
 
@@ -1730,6 +1753,7 @@ $("#f").onsubmit = e => {
   progStart("search");
   streamRun("/api/search", {query, lang: $("#lang").value, book: bookParam()});
 };
+notesLangForUI();
 applyUI();
 </script>
 </body>

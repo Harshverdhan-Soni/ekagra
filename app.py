@@ -763,6 +763,21 @@ Use plain punctuation (commas, full stops); keep each line as flowing sentences.
 No commentary, no headings, nothing else."""
 
 
+TRANSLATE_SYSTEM_HI = """You translate lecture transcripts into clear, natural Hindi written in Devanagari.
+Each input line starts with a timestamp like [12:34]. Output exactly one line per input line,
+starting with the SAME timestamp, followed by its Hindi translation. Keep technical terms that Indian
+students normally say in English (for example gradient descent, neural network, TCP, register) in English,
+in Latin letters; keep formulas, names and numbers accurate; fix obvious speech-recognition slips only when
+the meaning is clear. Lines already in Hindi are kept as they are.
+Write mathematical expressions in LaTeX inside single dollars, e.g. $X \\cdot Y + Y \\cdot Z$, $X'$, $1$.
+Use plain punctuation (commas, the danda or full stops); keep each line as flowing sentences.
+No commentary, no headings, nothing else."""
+
+# target language of a transcript translation -> (system prompt, field in the saved record, display name)
+TRANSLATE_TARGETS = {"English": (TRANSLATE_SYSTEM, "transcript_en", "English"),
+                     "Hindi": (TRANSLATE_SYSTEM_HI, "transcript_hi", "Hindi")}
+
+
 def is_english(lang):
     return bool(re.match(r"^(en|english)\b", (lang or "").strip().lower()))
 
@@ -778,16 +793,17 @@ def translate_chunks(blocks):
     return chunks
 
 
-def translate_events(blocks, src_lang, key):
+def translate_events(blocks, src_lang, key, target="English"):
+    system, field, tname = TRANSLATE_TARGETS.get(target, TRANSLATE_TARGETS["English"])
     try:
         if key and KEY_RE.match(key):
             saved = cache_get(key)
-            if saved and saved.get("transcript_en") and len(saved["transcript_en"]) == len(blocks):
-                yield ev("done", blocks=[fix_mojibake(x) for x in saved["transcript_en"]], cached=True)
+            if saved and saved.get(field) and len(saved[field]) == len(blocks):
+                yield ev("done", blocks=[fix_mojibake(x) for x in saved[field]], cached=True)
                 return
         chunks = translate_chunks(blocks)
         out, done_lines = [], 0
-        yield ev("progress", pct=2, msg=f"Translating {len(blocks)} lines from {src_lang} to English…")
+        yield ev("progress", pct=2, msg=f"Translating {len(blocks)} lines from {src_lang} to {tname}…")
         for i, chunk in enumerate(chunks):
             prompt = f"Source language: {src_lang}\n\n" + "\n".join(chunk)
             got = {}
@@ -798,10 +814,10 @@ def translate_events(blocks, src_lang, key):
                     if m and m.group(2).strip():
                         got.setdefault(m.group(1), m.group(2).strip())
 
-            absorb(llm(TRANSLATE_SYSTEM, prompt, max_tokens=8000))
+            absorb(llm(system, prompt, max_tokens=8000))
             missing = [b for b in chunk if (TS_LINE.match(b) or [None, None])[1] not in got]
             if missing and len(missing) < len(chunk):   # model skipped some lines: one retry for just those
-                absorb(llm(TRANSLATE_SYSTEM, f"Source language: {src_lang}\n\n" + "\n".join(missing), max_tokens=4000))
+                absorb(llm(system, f"Source language: {src_lang}\n\n" + "\n".join(missing), max_tokens=4000))
             # align by timestamp; anything still missing keeps its original line
             for b in chunk:
                 m = TS_LINE.match(b)
@@ -815,7 +831,7 @@ def translate_events(blocks, src_lang, key):
         if key and KEY_RE.match(key):
             saved = cache_get(key)
             if saved:
-                saved["transcript_en"] = out
+                saved[field] = out
                 cache_put(key, saved)
         yield ev("done", blocks=out)
     except RateLimited as e:
@@ -833,7 +849,8 @@ def api_translate():
     blocks = [x for x in (b.get("blocks") or []) if isinstance(x, str)]
     if not blocks:
         return jsonify(error="Nothing to translate."), 400
-    return stream(translate_events(blocks, b.get("lang") or "the original language", b.get("key") or ""))
+    target = "Hindi" if (b.get("target") or "").lower() in ("hi", "hindi") else "English"
+    return stream(translate_events(blocks, b.get("lang") or "the original language", b.get("key") or "", target))
 
 
 # ---------------------------------------------------------------- learning roadmap
@@ -1121,7 +1138,7 @@ def repair_saved(d):
     for k in ("summary_md",):
         if k in d:
             new = fix_mojibake(d[k]); changed |= new != d[k]; d[k] = new
-    for k in ("transcript", "transcript_en"):
+    for k in ("transcript", "transcript_en", "transcript_hi"):
         if isinstance(d.get(k), list):
             new = [fix_mojibake(x) for x in d[k]]; changed |= new != d[k]; d[k] = new
     return changed
@@ -1361,7 +1378,7 @@ def save_env(updates):
     os.environ.update(updates)
 
 
-APP_VERSION = "6.2"
+APP_VERSION = "6.3"
 
 
 def settings_state():
