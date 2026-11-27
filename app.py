@@ -170,6 +170,18 @@ def sse_json(resp):
                 yield json.loads(data)
 
 
+def groq_models(fast):
+    """Groq retired the Llama 3.x models in Aug 2026; gpt-oss is the free replacement."""
+    first = cfg("GROQ_FAST_MODEL", "openai/gpt-oss-20b") if fast else cfg("GROQ_MODEL", "openai/gpt-oss-120b")
+    retired = {"llama-3.1-8b-instant", "llama-3.3-70b-versatile"}
+    out = []
+    for m in [first, "openai/gpt-oss-120b", "openai/gpt-oss-20b"]:
+        m = m.strip()
+        if m and m not in retired and m not in out:
+            out.append(m)
+    return out
+
+
 def gemini_models(fast):
     first = cfg("GEMINI_FAST_MODEL", "gemini-flash-lite-latest") if fast else cfg("GEMINI_MODEL", "gemini-flash-latest")
     rest = cfg("GEMINI_FALLBACK_MODELS", "gemini-flash-lite-latest,gemini-flash-latest,gemini-2.5-flash").split(",")
@@ -276,20 +288,34 @@ def llm_stream(system, prompt, max_tokens=4000, youtube_url=None, fast=False, us
         raise ModelBusy(f"All free Gemini models are busy right now ({last}).")
 
     if p == "groq":
-        r = open_stream(
-            "https://api.groq.com/openai/v1/chat/completions",
-            headers={"Authorization": f"Bearer {cfg('GROQ_API_KEY')}"},
-            json={"model": cfg("GROQ_FAST_MODEL", "llama-3.1-8b-instant") if fast else cfg("GROQ_MODEL", "llama-3.3-70b-versatile"),
-                  "max_tokens": min(max_tokens, 4000), "temperature": 0.3, "stream": True,
-                  **({"response_format": {"type": "json_object"}} if json_mode else {}),
-                  "messages": [{"role": "system", "content": system},
-                               {"role": "user", "content": prompt}]},
-        )
-        for ev in sse_json(r):
-            delta = (ev.get("choices") or [{}])[0].get("delta", {}).get("content")
-            if delta:
-                yield delta
-        return
+        models, last = groq_models(fast), None
+        for i, model in enumerate(models):
+            if i:
+                yield {"switch": f"{models[i-1]} is unavailable, trying {model}…"}
+            body = {"model": model, "temperature": 0.3, "stream": True,
+                    "messages": [{"role": "system", "content": system},
+                                 {"role": "user", "content": prompt}]}
+            if model.startswith("openai/gpt-oss"):
+                # reasoning models: keep thinking short and hidden; its tokens count towards the limit
+                body.update(reasoning_effort="low", include_reasoning=False,
+                            max_completion_tokens=min(max(max_tokens * 2, 2048), 16000))
+            else:
+                body["max_tokens"] = min(max_tokens, 8000)
+            if json_mode:
+                body["response_format"] = {"type": "json_object"}
+            try:
+                r = open_stream("https://api.groq.com/openai/v1/chat/completions",
+                                headers={"Authorization": f"Bearer {cfg('GROQ_API_KEY')}"}, json=body)
+            except (ModelBusy, requests.exceptions.Timeout, requests.exceptions.ConnectionError) as e:
+                last = e
+                app.logger.info("groq model %s unavailable: %s", model, e)
+                continue
+            for ev in sse_json(r):
+                delta = (ev.get("choices") or [{}])[0].get("delta", {}).get("content")
+                if delta:
+                    yield delta
+            return
+        raise ModelBusy(f"Groq could not answer right now ({last}).")
 
     if p == "ollama":
         r = requests.post(
@@ -757,6 +783,12 @@ def single_video_events(query, video, out_lang, alternatives, redo=False):
 
 
 def busy_msg(e):
+    text = str(e)
+    if provider() == "groq" or "api.groq.com" in text or text.startswith("Groq"):
+        app.logger.info("groq busy: %s", text)
+        if "401" in text or "invalid api key" in text.lower():
+            return "Groq rejected the API key. Check the Groq key in Settings (⚙)."
+        return "Groq's free servers are busy or at their limit right now. Try again in a minute, or choose Gemini in Settings."
     tip = "" if cfg("GROQ_API_KEY") else " Tip: add a free Groq key in Settings and ekagra will switch to Groq automatically when Gemini is busy."
     return "Gemini's free servers are overloaded right now (this is on Google's side). Try again in a minute." + tip
 
@@ -1517,7 +1549,7 @@ def save_env(updates):
     os.environ.update(updates)
 
 
-APP_VERSION = "6.6"
+APP_VERSION = "6.7"
 
 
 def settings_state():
