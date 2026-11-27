@@ -51,6 +51,16 @@ Ollama (local and offline: `ollama pull llama3.1`), or Claude (paid).
 **About the free tiers:** they have per-minute and per-day caps. If you hit one, the app tells you to wait a minute.
 Each search uses 2 Gemini calls, one to rank the videos and one to write the notes. Repeat searches are served from `cache/`.
 
+
+## Download a book (PDF)
+
+Each book card has a download button (and **Download book** inside an open book). ekagra compiles every
+video note and explanation in that book into a fresh PDF: a cover with the title and key learning heads,
+a contents page with page numbers, one chapter per video lesson (timestamps link to YouTube), the
+explanations, and a back cover with a short summary. It is saved to `Downloads\ekagra Books\<book>.pdf`
+and opened. Click it again any time to get the updated book. It uses Microsoft Edge (or Chrome) to print
+the PDF; set `BOOKS_DIR` in `.env` to save somewhere else.
+
 ## How it picks the video
 1. Takes YouTube's top 10 results by relevance (embeddable only).
 2. Drops Shorts and clips (< 3 min) and very long streams (> 3 h).

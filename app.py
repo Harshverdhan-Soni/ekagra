@@ -1464,6 +1464,244 @@ def api_book_delete(bid):
     return jsonify(ok=True)
 
 
+# ---------------------------------------------------------------- download a book (PDF)
+BOOK_JOBS = {}                      # token -> data for the print page (only while a book is being built)
+BOOK_UI = {
+    "en": {"label": "A STUDY BOOK", "inside": "What's inside", "contents": "Contents", "videos": "Video lessons",
+           "explains": "Explanations", "lesson": "Lesson", "term": "Explanation", "watch": "Watch on YouTube",
+           "about": "About this book", "compiled": "Compiled on {d}", "made": "Made with ekagra.",
+           "count": "{v} video lessons · {x} explanations", "page": "Page"},
+    "hi": {"label": "अध्ययन पुस्तक", "inside": "इस पुस्तक में", "contents": "विषय-सूची", "videos": "वीडियो पाठ",
+           "explains": "व्याख्याएँ", "lesson": "पाठ", "term": "व्याख्या", "watch": "YouTube पर देखें",
+           "about": "इस पुस्तक के बारे में", "compiled": "संकलन तिथि: {d}", "made": "ekagra. से बनाई गई",
+           "count": "{v} वीडियो पाठ · {x} व्याख्याएँ", "page": "पृष्ठ"},
+}
+
+
+def book_entries(bid):
+    """The book's title and its saved notes / explanations, oldest first (the order they were learnt)."""
+    lib = lib_load()
+    known = {b["id"] for b in lib["books"]}
+    if bid == "unsorted":
+        title = "Unsorted"
+    else:
+        book = next((b for b in lib["books"] if b["id"] == bid), None)
+        if not book:
+            return None, []
+        title = book["title"]
+    ui = "hi" if cfg("UI_LANG", "en").lower() == "hi" else "en"
+    items = []
+    for f in CACHE_DIR.glob("*.json"):
+        if not KEY_RE.match(f.stem):
+            continue
+        in_books = [x for x in lib["items"].get(f.stem, []) if x in known]
+        if not ((bid == "unsorted" and not in_books) or bid in in_books):
+            continue
+        try:
+            d = json.loads(f.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        if not isinstance(d, dict) or not (d.get("summary_md") or "").strip():
+            continue
+        repair_saved(d)
+        md = d["summary_md"]
+        want = "Hindi" if ui == "hi" else "English"            # use a saved translation into the app's language
+        tr = (d.get("summary_tr") or {}).get(want)
+        if isinstance(tr, dict) and tr.get("src") == notes_src_id(md) and tr.get("md"):
+            md = fix_mojibake(tr["md"])
+        v = d.get("video") or {}
+        if d.get("kind") == "explain":
+            items.append({"kind": "explain", "key": f.stem, "title": d.get("term") or d.get("query", ""),
+                          "md": md, "saved_at": d.get("saved_at") or f.stat().st_mtime})
+        else:
+            items.append({"kind": "video", "key": f.stem, "title": d.get("query") or v.get("title", ""),
+                          "video_title": v.get("title", ""), "channel": v.get("channel", ""),
+                          "duration": v.get("duration", ""), "video_id": v.get("id", ""),
+                          "thumb": v.get("thumb", ""), "md": md,
+                          "saved_at": d.get("saved_at") or f.stat().st_mtime})
+    items.sort(key=lambda x: x["saved_at"])
+    return title, items
+
+
+def plain(md, n):
+    t = re.sub(r"\$[^$]*\$", "", md or "")
+    t = re.sub(r"\[(\d{1,2}:)?\d{1,2}:\d{2}\]", "", t)
+    t = re.sub(r"[#*_`>|]", "", t)
+    return re.sub(r"\s+", " ", t).strip()[:n]
+
+
+def book_meta(title, items, ui):
+    """A short back-cover summary and 4-6 key learning heads for the cover. Cached; falls back to plain text."""
+    vids = [i for i in items if i["kind"] == "video"]
+    fallback_heads = [i["title"] for i in items][:6]
+    lang = "Hindi (Devanagari; keep technical terms in English)" if ui == "hi" else "English"
+    fallback = {"summary": (f"This book brings together {len(vids)} video lessons and {len(items) - len(vids)} "
+                            f"explanations on {title}, compiled from your own ekagra searches. Each lesson has "
+                            f"its notes with timestamps that link back to the moment in the video."),
+                "heads": fallback_heads}
+    if not items:
+        return fallback
+    key = h("bookmeta2", title, ui, *[i["key"] + str(int(i["saved_at"])) for i in items])
+    cached = cache_get(key)
+    if cached and cached.get("summary"):
+        return cached
+    lines = "\n".join(f"- {i['title']}: {plain(i['md'], 220)}" for i in items[:40])
+    prompt = (f'Book title: "{title}". It is a student\'s own study book made of these lessons:\n{lines}\n\n'
+              f"Write in {lang}. Return JSON with two fields: \"summary\" (a back-cover blurb, 55-80 words, "
+              f"second person, what the reader will learn, no hype) and \"heads\" (4 to 6 key learning headings, "
+              f"each 2 to 5 words, title case, covering the main ideas).")
+    try:
+        out = llm("You write concise book blurbs for study books. Output strict JSON only.", prompt,
+                  max_tokens=600, fast=True, json_mode=True)
+        m = re.search(r"\{.*\}", out, re.S)
+        d = json.loads(m.group(0) if m else out)
+        heads = [re.sub(r"\s+", " ", str(x)).strip()[:48] for x in (d.get("heads") or []) if str(x).strip()][:6]
+        summary = re.sub(r"\s+", " ", str(d.get("summary") or "")).strip()
+        if summary and heads:
+            res = {"summary": summary[:700], "heads": heads}
+            cache_put(key, res)
+            return res
+    except Exception as e:
+        app.logger.info("book summary fell back to plain text: %s", e)
+    return fallback
+
+
+def find_print_browser():
+    cands = [os.path.expandvars(r"%ProgramFiles(x86)%\Microsoft\Edge\Application\msedge.exe"),
+             os.path.expandvars(r"%ProgramFiles%\Microsoft\Edge\Application\msedge.exe"),
+             os.path.expandvars(r"%ProgramFiles%\Google\Chrome\Application\chrome.exe"),
+             os.path.expandvars(r"%LocalAppData%\Google\Chrome\Application\chrome.exe"),
+             "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+             "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"]
+    import shutil
+    cands += [shutil.which(n) or "" for n in ("msedge", "microsoft-edge", "google-chrome", "google-chrome-stable",
+                                               "chromium", "chromium-browser")]
+    cands.insert(0, cfg("BOOK_BROWSER", ""))
+    return next((c for c in cands if c and Path(c).exists()), None)
+
+
+def print_pdf(exe, url, out):
+    import subprocess
+    prof = Path(tempfile.mkdtemp(prefix="ekagra-print-"))
+    cmd = [exe, "--headless=new", "--disable-gpu", "--no-first-run", "--no-default-browser-check",
+           "--disable-extensions", f"--user-data-dir={prof}", "--no-pdf-header-footer",
+           "--print-to-pdf-no-header", "--virtual-time-budget=20000", "--run-all-compositor-stages-before-draw",
+           f"--print-to-pdf={out}", url]
+    kw = {"creationflags": 0x08000000} if os.name == "nt" else {}      # no console window on Windows
+    if os.name != "nt" and hasattr(os, "geteuid") and os.geteuid() == 0:
+        cmd.insert(1, "--no-sandbox")                                    # Chromium refuses to run as root otherwise
+    subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=180, **kw)
+    if not Path(out).exists() or Path(out).stat().st_size < 1000:
+        raise RuntimeError("the PDF printer (Edge/Chrome) did not produce a file")
+
+
+def pdf_reader():
+    try:
+        import pypdf
+        return pypdf
+    except ImportError:
+        import subprocess, sys
+        try:
+            subprocess.run([sys.executable, "-m", "pip", "install", "--quiet", "pypdf"], timeout=180,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            import pypdf
+            return pypdf
+        except Exception as e:
+            app.logger.info("pypdf unavailable, index will have no page numbers: %s", e)
+            return None
+
+
+def pdf_marker_pages(path):
+    """Find which page each chapter starts on (each chapter carries a tiny marker such as EKMK0007)."""
+    pypdf = pdf_reader()
+    if not pypdf:
+        return None, None
+    reader = pypdf.PdfReader(str(path))
+    pages = {}
+    for n, pg in enumerate(reader.pages, 1):
+        for m in re.findall(r"EKMK(\d{4})", (pg.extract_text() or "").replace(" ", "")):
+            pages.setdefault(m, n)
+    return pages, len(reader.pages)
+
+
+def safe_filename(t):
+    return re.sub(r'[\\/:*?"<>|]+', " ", t).strip()[:80] or "ekagra book"
+
+
+def open_file(path):
+    import subprocess, sys
+    try:
+        if os.name == "nt":
+            os.startfile(str(path))
+        elif sys.platform == "darwin":
+            subprocess.Popen(["open", str(path)])
+        else:
+            subprocess.Popen(["xdg-open", str(path)])
+    except Exception as e:
+        app.logger.info("could not open %s: %s", path, e)
+
+
+@app.get("/book/print/<token>")
+def book_print_page(token):
+    data = BOOK_JOBS.get(token)
+    if not data:
+        return "This book is no longer being built.", 404
+    blob = json.dumps(data, ensure_ascii=False).replace("</", "<\\/")
+    return render_template("book.html", data=blob, ui=data["ui"], title=data["title"])
+
+
+@app.post("/api/books/<bid>/download")
+def api_book_download(bid):
+    """Compile every note and explanation in the book into a fresh PDF, save it to Downloads and open it."""
+    title, items = book_entries(bid)
+    if title is None:
+        return jsonify(error="That book no longer exists."), 404
+    if not items:
+        return jsonify(error="This book is empty. Search a few topics inside it first."), 400
+    exe = find_print_browser()
+    if not exe:
+        return jsonify(error="Making a PDF needs Microsoft Edge or Google Chrome on this computer."), 500
+    ui = "hi" if cfg("UI_LANG", "en").lower() == "hi" else "en"
+    meta = book_meta(title, items, ui)
+    for n, it in enumerate(items, 1):
+        it["mk"] = f"{n:04d}"
+    nv = sum(1 for i in items if i["kind"] == "video")
+    data = {"title": title, "ui": ui, "L": BOOK_UI[ui], "items": items, "meta": meta, "pages": {},
+            "nv": nv, "nx": len(items) - nv, "date": time.strftime("%d %b %Y"), "year": time.strftime("%Y")}
+    token = uuid.uuid4().hex
+    BOOK_JOBS[token] = data
+    url = request.host_url.rstrip("/") + f"/book/print/{token}"
+    tmpdir = Path(tempfile.mkdtemp(prefix="ekagra-book-"))
+    try:
+        t0 = time.time()
+        first = tmpdir / "pass1.pdf"
+        print_pdf(exe, url, first)
+        final = first
+        pages, count = pdf_marker_pages(first)
+        if pages:
+            data["pages"] = pages
+            final = tmpdir / "pass2.pdf"
+            print_pdf(exe, url, final)
+        out_dir = Path(cfg("BOOKS_DIR", "") or (Path.home() / "Downloads" / "ekagra Books"))
+        out_dir.mkdir(parents=True, exist_ok=True)
+        out = out_dir / f"{safe_filename(title)}.pdf"
+        try:
+            out.write_bytes(final.read_bytes())
+        except PermissionError:                       # the old copy is open in a PDF viewer
+            out = out_dir / f"{safe_filename(title)} {time.strftime('%Y-%m-%d %H%M')}.pdf"
+            out.write_bytes(final.read_bytes())
+        app.logger.info("book %r: %d items, %s pages, built in %.1fs", title, len(items),
+                        count or "?", time.time() - t0)
+        if (request.get_json(silent=True, force=True) or {}).get("open", True):
+            open_file(out)
+        return jsonify(ok=True, path=str(out), pages=count, items=len(items))
+    except Exception as e:
+        app.logger.exception("book download failed")
+        return jsonify(error=f"Could not make the book: {e}"), 500
+    finally:
+        BOOK_JOBS.pop(token, None)
+
+
 def stream(gen):
     return Response(stream_with_context(gen), mimetype="application/x-ndjson",
                     headers={"X-Accel-Buffering": "no"})
@@ -1549,7 +1787,7 @@ def save_env(updates):
     os.environ.update(updates)
 
 
-APP_VERSION = "6.7"
+APP_VERSION = "6.8"
 
 
 def settings_state():

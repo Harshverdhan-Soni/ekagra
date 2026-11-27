@@ -398,6 +398,16 @@
   .book.new b{color:var(--head);font-size:15px}
   .book.new small{color:var(--muted);font-size:12px;font-weight:400}
   .book.loose{--bc:#8b887f}
+  .bookwrap{position:relative;display:flex}.bookwrap>.book{flex:1;min-width:0}
+  .bk-dl{position:absolute;top:16px;right:12px;width:34px;height:34px;padding:0;display:flex;align-items:center;justify-content:center;
+    border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--head);z-index:1}
+  .bk-dl:hover{border-color:var(--accent);color:var(--accent)}
+  .bk-dl.busy{cursor:wait;color:var(--accent);animation:dlpulse 1s ease-in-out infinite alternate}
+  @keyframes dlpulse{from{opacity:1}to{opacity:.45}}
+  .bookbar button.dl{display:inline-flex;align-items:center;gap:6px}
+  #toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);max-width:min(640px,92vw);z-index:60;background:var(--head);color:var(--card);
+    padding:11px 16px;border-radius:10px;font-size:13.5px;line-height:1.45;box-shadow:0 10px 30px rgba(16,24,40,.25)}
+  #toast.err{background:#B91C1C;color:#fff}
   .bookbar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:14px 0 0}
   .bookbar h2{margin:0;font-size:19px;flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   .bookbar button{font-size:12.5px;padding:6px 10px}
@@ -589,6 +599,10 @@ const HI = {
   "Open {t}": "{t} खोलें", "Items not in any book": "जो किसी पुस्तक में नहीं हैं", "Books": "पुस्तकें",
   "Open book: {t}. New searches are saved here.": "खुली पुस्तक: {t}। नई खोजें इसी में सहेजी जाएँगी।",
   "No book open. New searches go to Unsorted. Click to choose a book.": "कोई पुस्तक नहीं खुली। नई खोजें “बिना पुस्तक” में जाएँगी। पुस्तक चुनने के लिए क्लिक करें।",
+  "Download book": "पुस्तक डाउनलोड करें", "Download {t} as a book (PDF)": "{t} को पुस्तक (PDF) के रूप में डाउनलोड करें",
+  "Building the book “{t}” with all its notes. This takes a few seconds…": "“{t}” पुस्तक सभी नोट्स के साथ बन रही है। इसमें कुछ सेकंड लगेंगे…",
+  "Book ready: {n} pages. Saved to {p} and opened.": "पुस्तक तैयार: {n} पृष्ठ। {p} में सहेजी गई और खोल दी गई।",
+  "Could not make the book: ": "पुस्तक नहीं बन सकी: ",
   "‹ Books": "‹ पुस्तकें", "Rename": "नाम बदलें", "Delete book": "पुस्तक हटाएँ", "Move all {n} to a book…": "सभी {n} को पुस्तक में ले जाएँ…",
   "Video notes": "वीडियो नोट्स", "Explanations": "व्याख्याएँ",
   "Search your video notes…": "अपने वीडियो नोट्स खोजें…", "Search your explanations…": "अपनी व्याख्याएँ खोजें…",
@@ -1111,6 +1125,7 @@ let books = [];
 const BOOK_COLORS = ["#F7931E", "#5B8DEF", "#34A37A", "#D95F8C", "#9B7BE0", "#D9A441", "#3FB1C4", "#E06B4F"];
 const BOOK_SVG = `<svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5a2 2 0 0 1 2-2h13v16H6a2 2 0 0 0-2 2z"></path><path d="M4 21a2 2 0 0 0 2 2h13v-4"></path></svg>`;
 const MOVE_SVG = `<svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path><path d="M10 13h5M13 10.5l2.5 2.5-2.5 2.5"></path></svg>`;
+const DL_SVG = `<svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12"></path><path d="M7 10l5 5 5-5"></path><path d="M5 21h14"></path></svg>`;
 const bookColor = id => { const i = books.findIndex(b => b.id === id); return BOOK_COLORS[(i < 0 ? 0 : i) % BOOK_COLORS.length]; };
 const bookOf = id => books.find(b => b.id === id);
 const inBook = (h, id) => id === "" ? !(h.books || []).length : (h.books || []).includes(id);
@@ -1123,6 +1138,29 @@ function updateBookChip(){
   chip.title = b ? t("Open book: {t}. New searches are saved here.", {t: b.title}) : t("No book open. New searches go to Unsorted. Click to choose a book.");
 }
 function openBook(id){ lib.book = id; lib.q = ""; lib.page.video = lib.page.explain = 0; if ($("#libSearch")) $("#libSearch").value = ""; renderHomeRecent(); }
+const dlBtn = (id, title) => `<button type="button" class="bk-dl${bookBuilding.has(id) ? " busy" : ""}" data-dl="${id}" title="${esc(t("Download {t} as a book (PDF)", {t: title}))}" aria-label="${esc(t("Download {t} as a book (PDF)", {t: title}))}">${DL_SVG}</button>`;
+const bookBuilding = new Set();
+let toastTimer = 0;
+function toast(msg, err, ms){
+  let el = $("#toast"); if (!el) { el = document.createElement("div"); el.id = "toast"; el.setAttribute("role", "status"); document.body.appendChild(el); }
+  el.textContent = msg; el.className = err ? "err" : ""; el.hidden = false;
+  clearTimeout(toastTimer); if (ms !== 0) toastTimer = setTimeout(() => { el.hidden = true; }, ms || 7000);
+}
+// Download a book: the server compiles every note and explanation in it into a fresh PDF each time.
+async function downloadBook(id){
+  if (bookBuilding.has(id)) return;
+  const title = id === "unsorted" ? t("Unsorted") : (bookOf(id) || {}).title || "";
+  bookBuilding.add(id); refreshDlButtons();
+  toast(t("Building the book “{t}” with all its notes. This takes a few seconds…", {t: title}), false, 0);
+  try {
+    const r = await fetch(`/api/books/${id}/download`, {method: "POST", headers: {"Content-Type": "application/json"}, body: "{}"});
+    const j = await r.json();
+    if (!r.ok || !j.ok) throw new Error(j.error || r.statusText);
+    toast(t("Book ready: {n} pages. Saved to {p} and opened.", {n: j.pages || "?", p: j.path}), false, 10000);
+  } catch (e) { toast(t("Could not make the book: ") + e.message, true, 10000); }
+  finally { bookBuilding.delete(id); refreshDlButtons(); }
+}
+function refreshDlButtons(){ document.querySelectorAll("[data-dl]").forEach(b => { const on = bookBuilding.has(b.dataset.dl); b.classList.toggle("busy", on); b.disabled = on; }); }
 function renderShelf(){
   const loose = history.filter(h => inBook(h, ""));
   const stat = id => { const it = history.filter(h => inBook(h, id)); const v = it.filter(h => h.kind !== "explain").length, x = it.length - v;
@@ -1134,10 +1172,10 @@ function renderShelf(){
       <span style="font-size:13px;color:var(--muted)">${books.length ? t("Open a book, then search. Everything you find is kept inside it.") : t("Create a book for each subject to keep your notes organised.")}</span></div>
     <div class="shelf">
       <button type="button" class="book new" data-book-new="1"><span class="plus">+</span><b>${t("New book")}</b><small>${t("One book per subject")}</small></button>
-      ${list.map(b => `<button type="button" class="book" data-book="${b.id}" style="--bc:${bookColor(b.id)}" title="${esc(t("Open {t}", {t: b.title}))}">
-        ${BI}<span class="bt">${esc(b.title)}</span><span class="bm"><span>${counts(b)}<br>${b.last ? t("Last used {t}", {t: ago(b.last)}) : t("Empty")}</span><span class="open">${t("Open →")}</span></span></button>`).join("")}
-      ${loose.length ? `<button type="button" class="book loose" data-book="" title="${t("Items not in any book")}">
-        ${BI}<span class="bt">${t("Unsorted")}</span><span class="bm"><span>${counts(stat(""))}<br>${t("Not in any book yet")}</span><span class="open">${t("Open →")}</span></span></button>` : ""}
+      ${list.map(b => `<div class="bookwrap"><button type="button" class="book" data-book="${b.id}" style="--bc:${bookColor(b.id)}" title="${esc(t("Open {t}", {t: b.title}))}">
+        ${BI}<span class="bt">${esc(b.title)}</span><span class="bm"><span>${counts(b)}<br>${b.last ? t("Last used {t}", {t: ago(b.last)}) : t("Empty")}</span><span class="open">${t("Open →")}</span></span></button>${b.v + b.x ? dlBtn(b.id, b.title) : ""}</div>`).join("")}
+      ${loose.length ? `<div class="bookwrap"><button type="button" class="book loose" data-book="" title="${t("Items not in any book")}">
+        ${BI}<span class="bt">${t("Unsorted")}</span><span class="bm"><span>${counts(stat(""))}<br>${t("Not in any book yet")}</span><span class="open">${t("Open →")}</span></span></button>${dlBtn("unsorted", t("Unsorted"))}</div>` : ""}
     </div>`;
 }
 // one small dialog for: new book, rename, delete, move
@@ -1197,6 +1235,7 @@ $("#bookDlg").addEventListener("click", e => { if (e.target.id === "bookDlg" || 
 document.addEventListener("keydown", e => { if (e.key === "Escape" && !$("#bookDlg").classList.contains("hidden")) closeBookDlg(); });
 $("#homeShelf").addEventListener("click", e => {
   if (e.target.closest("[data-book-new]")) { dlgNewBook(); return; }
+  const d = e.target.closest("[data-dl]"); if (d) { downloadBook(d.dataset.dl); return; }
   const b = e.target.closest("[data-book]"); if (b) openBook(b.dataset.book);
 });
 $("#bookChip").onclick = () => { if (run) return; if (!$("#main").classList.contains("hidden")) goHome(); else { lib.book = null; renderHomeRecent(); } };
@@ -1204,6 +1243,7 @@ function renderBookBar(){
   const b = lib.book ? bookOf(lib.book) : null, n = history.filter(h => inBook(h, lib.book)).length;
   $("#bookBar").style.setProperty("--bc", b ? bookColor(b.id) : "#8b887f");
   $("#bookBar").innerHTML = `<button type="button" data-bb="back">${t("‹ Books")}</button><span class="dot"></span><h2>${b ? esc(b.title) : t("Unsorted")}</h2>
+    ${n ? `<button type="button" class="primary dl" data-dl="${b ? b.id : "unsorted"}">${DL_SVG}${t("Download book")}</button>` : ""}
     ${b ? `<button type="button" data-bb="rename">${t("Rename")}</button><button type="button" data-bb="delete">${t("Delete book")}</button>`
         : n ? `<button type="button" class="primary" data-bb="moveall">${t("Move all {n} to a book…", {n})}</button>` : ""}`;
 }
@@ -1228,7 +1268,8 @@ function libBuild(){
   $("#libSearch").oninput = e => { lib.q = e.target.value; lib.page.video = lib.page.explain = 0; renderHomeRecent(); };
   $("#libPrev").onclick = () => { lib.page[lib.tab]--; renderHomeRecent(); };
   $("#libNext").onclick = () => { lib.page[lib.tab]++; renderHomeRecent(); };
-  $("#bookBar").onclick = e => { const a = e.target.closest("[data-bb]"); if (!a) return;
+  $("#bookBar").onclick = e => { const dl = e.target.closest("[data-dl]"); if (dl) { downloadBook(dl.dataset.dl); return; }
+    const a = e.target.closest("[data-bb]"); if (!a) return;
     const b = bookOf(lib.book), act = a.dataset.bb;
     if (act === "back") { lib.book = null; renderHomeRecent(); }
     else if (act === "rename" && b) dlgRename(b);
